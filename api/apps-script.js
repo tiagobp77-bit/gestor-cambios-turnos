@@ -1,12 +1,14 @@
 const { randomUUID } = require('node:crypto');
 const { waitUntil } = require('@vercel/functions');
-const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbygKJNFP05Ck8OcvfoBTHYzyvV0oNFQoONZMAu5ZlXuEYUcGgkUVAmepWtYSCgrcf0WCw/exec";
+// Staging is fail-closed. Pin the deployment only after verifying its bound sheet.
+const APPS_SCRIPT_URL = null;
 const STAGING_ORIGIN = "https://gestor-cambios-turnos-staging.vercel.app";
 const ALLOWED_ORIGINS = new Set([STAGING_ORIGIN, 'https://gestor-cambios-turnos.vercel.app', 'https://turno-sync.vercel.app', 'https://turnosync-tiagobp77-bits-projects.vercel.app', 'https://turnosync-git-main-tiagobp77-bits-projects.vercel.app']);
 const READ_ACTIONS = new Set(['checkDashboardCollision', 'getDashboard', 'getDoctors', 'getHistory', 'getTomorrowOrganization', 'getDraft', 'getHealth']);
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
+  if (!APPS_SCRIPT_URL) return res.status(503).json({ status: 'error', code: 'STAGING_ISOLATED', message: 'El entorno de pruebas está en mantenimiento.' });
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Vary', 'Origin');
   if (ALLOWED_ORIGINS.has(req.headers.origin)) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
