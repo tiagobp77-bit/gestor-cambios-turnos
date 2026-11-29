@@ -95,7 +95,8 @@ const { useState, useEffect, useRef, useMemo } = React;
             { key: "AM", label: "Médicos de la mañana" },
             { key: "PM", label: "Médicos de la Tarde" },
             { key: "NOCHE", label: "Médicos de la Noche" },
-            { key: "EXTENDIDO", label: "Médicos de Extendido" }
+            { key: "EXTENDIDO", label: "Médicos de Extendido" },
+            { key: "DISPONIBLE", label: "Médicos disponibles" }
         ];
 
         const normalizeDoctorSchedule = (value) => String(value || "").trim().toUpperCase();
@@ -930,6 +931,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                     if (journey === "PM") return section.includes("TARDE");
                     if (journey === "NOCHE") return section.includes("NOCHE");
                     if (journey === "EXTENDIDO") return section.includes("EXTENDIDO");
+                    if (journey === "DISPONIBLE") return section.includes("DISPONIBLE");
                     return true;
                 });
             }, [dashboard, doctorSearch, journey, specialOnly]);
@@ -966,7 +968,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                 if (value !== "2") return false;
                 const label = String(row.label || "").toLocaleUpperCase("es-CO");
                 const section = String(row.section || "").toLocaleUpperCase("es-CO");
-                return label.includes("DISPO NOCHE") || (section.includes("EXTENDIDO") && label === "DISPO");
+                return label.includes("DISPO NOCHE") || ((section.includes("EXTENDIDO") || section.includes("DISPONIBLE")) && label === "DISPO");
             };
 
             return (
@@ -1004,6 +1006,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                                     <option value="PM">Tarde</option>
                                     <option value="NOCHE">Noche</option>
                                     <option value="EXTENDIDO">Extendido</option>
+                                    <option value="DISPONIBLE">Disponible</option>
                                     <option value="ESPECIALES">Grupos especiales</option>
                                 </select>
                             </label>
