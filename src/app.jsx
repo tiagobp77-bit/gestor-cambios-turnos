@@ -73,12 +73,13 @@ const { useState, useEffect, useRef, useMemo } = React;
                 error.code = code; throw error;
             } finally { clearTimeout(timer); }
         };
+        let sessionToken = "";
         const backendGet = params => {
             const query = params instanceof URLSearchParams ? params : new URLSearchParams(params);
-            return backendRequest(BACKEND_URL + "?" + query.toString(), { method: "GET", headers: { Accept: "application/json" }, cache: "no-store" }, query.get("action"), 280000);
+            return backendRequest(BACKEND_URL + "?" + query.toString(), { method: "GET", headers: { Accept: "application/json", "X-TurnoSync-Session": sessionToken }, cache: "no-store" }, query.get("action"), 280000);
         };
         const backendPost = payload => backendRequest(BACKEND_URL, {
-            method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload)
+            method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", "X-TurnoSync-Session": sessionToken }, body: JSON.stringify(payload)
         }, payload.action, payload.action === "checkDashboardCollision" ? 90000 : 280000);
 
         const ALLOWED_EMAILS = ["admin@clinica.com", "tiagobp77@gmail.com", "NUEVO_CORREO@gmail.com"];
@@ -716,6 +717,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                 <div className="p-6 bg-slate-50">
                     <p className="text-sm text-slate-600 mb-5">Elige cómo quieres registrar tus cambios de turno.</p>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <button type="button" onClick={() => onChoose('offers')} className="action-card text-left bg-white border border-slate-200 rounded-lg p-6"><h3 className="text-lg font-bold text-keralty-blue">OFERTAR SALAS</h3><p>Publica una sala tuya o acepta una del equipo.</p></button>
                         <button type="button" onClick={() => onChoose('individual')} className="action-card text-left bg-white border border-slate-200 rounded-lg p-6 focus:outline-none focus:ring-2 focus:ring-keralty-blue">
                             <span className="w-11 h-11 rounded-lg bg-blue-50 text-keralty-blue flex items-center justify-center mb-4"><IconFileText size={22} /></span>
                             <h3 className="text-lg font-bold text-keralty-blue">Realizar Cambios Individuales</h3>
@@ -785,20 +787,22 @@ const { useState, useEffect, useRef, useMemo } = React;
             const [organization, setOrganization] = useState(null);
             const [organizationText, setOrganizationText] = useState("");
             const [considerations, setConsiderations] = useState(createOperationalConsiderations);
-            const [shareUrl, setShareUrl] = useState("");
+
+            const [reviewedRooms, setReviewedRooms] = useState(false);
             const [missingConsiderations, setMissingConsiderations] = useState([]);
             const updateConsideration = (id, patch) => {
                 setConsiderations(current => ({ ...current, [id]: { ...current[id], ...patch } }));
                 setMissingConsiderations(current => current.filter(itemId => itemId !== id));
-                setShareUrl("");
+
             };
             const [loading, setLoading] = useState(false);
             const generate = async () => {
                 setLoading(true);
                 setOrganization(null);
+                setReviewedRooms(false);
                 setConsiderations(createOperationalConsiderations());
                 setMissingConsiderations([]);
-                setShareUrl("");
+
                 try {
                     const result = await backendGet({ action: "getTomorrowOrganization" });
                     if (result.status !== "success") throw new Error(result.message || "No fue posible generar la organización.");
@@ -808,24 +812,53 @@ const { useState, useEffect, useRef, useMemo } = React;
                     setToast({ message: error.message, type: "error" });
                 } finally { setLoading(false); }
             };
-            const saveAndShare = () => {
+            const saveAndShare = async () => {
+                if (loading) return;
                 const message = buildOrganizationMessage(organizationText, considerations);
                 setMissingConsiderations(message.missing);
                 if (message.missing.length) {
-                    setShareUrl("");
+
                     setToast({ message: "Completa las consideraciones seleccionadas o desmárcalas antes de enviar.", type: "error" });
                     return;
                 }
+                setLoading(true);
+                try {
+                    const fresh = await backendGet({ action: "getTomorrowOrganization" });
+                    if (fresh.status !== "success") throw new Error(fresh.message || "No se pudo verificar la agenda.");
+                    if (fresh.date !== organization.date || fresh.text !== organization.text ||
+                        JSON.stringify(fresh.releases) !== JSON.stringify(organization.releases)) {
+                        setReviewedRooms(false);
+
+                        setOrganization(fresh);
+                        setOrganizationText(fresh.text);
+                        setToast({message:"La agenda cambió. Revisa la organización actualizada antes de compartir.",type:"error"});
+                        return;
+                    }
+                    if ((fresh.releases || []).length && !reviewedRooms) return;
+                } catch (error) {
+
+                    setToast({message:error.message,type:"error"});
+                    return;
+                } finally {setLoading(false);}
                 const url = organizationWhatsAppUrl(message.text);
-                setShareUrl(url);
-                window.open(url, "_blank", "noopener,noreferrer");
+
+                window.location.assign(url);
             };
             return <section className="mb-3" aria-label="Organización para mañana">
                 <button type="button" onClick={generate} disabled={loading} className="w-full sm:w-auto px-4 py-3 rounded-lg bg-keralty-blue text-white text-xs font-bold disabled:opacity-60">{loading ? "GENERANDO ORGANIZACIÓN…" : "GENERAR ORGANIZACIÓN PARA MAÑANA"}</button>
                 {organization && <div className="mt-3 rounded-xl border border-slate-200 bg-white p-4 space-y-3">
                     <p className="text-sm font-bold text-keralty-blue">{organization.heading}</p>
+                    {(organization.releases || []).length > 0 && <aside role="alert" className="rounded-lg border border-amber-500 p-3">
+                        <strong>Salas libres por omisión de alertas de cruce</strong>
+                        <p>Verifica en el programa quirúrgico que estas salas no tengan procedimientos pendientes de cobertura.</p>
+                        <ul>{organization.releases.map(item => <li key={item.id} className="my-2">
+                            <b>Sala {item.code} · {item.site} · {item.slot}</b><br/>
+                            {item.date} · {item.doctor} pasó a {item.newRoom} ({item.journey}). Cedió el turno {item.origin}.
+                        </li>)}</ul>
+                        <label><input type="checkbox" checked={reviewedRooms} onChange={e=>{setReviewedRooms(e.target.checked);}}/> Verifiqué estas salas en el programa quirúrgico</label>
+                    </aside>}
                     <label htmlFor="tomorrow-organization" className="block text-sm font-bold text-slate-700">Organización generada</label>
-                    <textarea id="tomorrow-organization" value={organizationText} onChange={event => { setOrganizationText(event.target.value); setShareUrl(""); }} rows={18} className="block w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed resize-y" />
+                    <textarea id="tomorrow-organization" value={organizationText} onChange={event => { setOrganizationText(event.target.value);  }} rows={18} className="block w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed resize-y" />
                     <fieldset className="space-y-3">
                         <legend className="text-sm font-bold text-keralty-blue">PROTOCOLO DE VALIDACIÓN</legend>
                         <p className="text-xs text-slate-500">Consideraciones operativas: revisa cada punto y selecciona solo los temas que incluirás en el mensaje.</p>
@@ -843,8 +876,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                         </div>)}
                     </fieldset>
                     <p className="text-xs text-slate-500">Revisa el texto. WhatsApp se abrirá para que elijas el chat o grupo y confirmes el envío.</p>
-                    <button type="button" onClick={saveAndShare} disabled={!organizationText.trim()} className="w-full sm:w-auto px-4 py-3 rounded-lg bg-keralty-green text-white text-xs font-bold disabled:opacity-60">GUARDAR Y ENVIAR</button>
-                    {shareUrl && <a href={shareUrl} target="_blank" rel="noopener noreferrer" className="block text-sm text-keralty-blue underline">Abrir el mensaje preparado en WhatsApp</a>}
+                    <button type="button" onClick={saveAndShare} disabled={loading || !organizationText.trim() || ((organization.releases || []).length > 0 && !reviewedRooms)} className="w-full sm:w-auto px-4 py-3 rounded-lg bg-keralty-green text-white text-xs font-bold disabled:opacity-60">GUARDAR Y ENVIAR</button>
                 </div>}
             </section>;
         };
@@ -879,7 +911,16 @@ const { useState, useEffect, useRef, useMemo } = React;
             </div>;
         };
 
-        const ScheduleDashboard = ({ onBack, setToast }) => {
+        const ScheduleDashboard = ({ onBack, setToast, offersMode=false }) => {
+            const [picked,setPicked] = useState([]);
+            const [offerDecision,setOfferDecision] = useState(null);
+            const [offerBusy,setOfferBusy] = useState(false);
+            const requestSeq = useRef(0);
+            const offerAction = async data => {
+                const result=await backendPost(data);
+                if(result.status!=="success") {const error=new Error(result.message || "La oferta no está disponible."); error.result=result;throw error;}
+                return result;
+            };
             const [dashboard, setDashboard] = useState(null);
             const [isLoading, setIsLoading] = useState(true);
             const [error, setError] = useState("");
@@ -893,11 +934,14 @@ const { useState, useEffect, useRef, useMemo } = React;
             const loadDashboard = async (month = selectedMonth) => {
                 setIsLoading(true);
                 setError("");
+                const seq=++requestSeq.current;
                 try {
-                    const params = { action: "getDashboard" };
+                    const params = { action: offersMode?"offerBoard":"getDashboard" };
                     if (month) params.month = month;
-                    const result = await backendGet(params);
+                    const result = offersMode?await offerAction(params):await backendGet(params);
+                    if(seq!==requestSeq.current) return;
                     if (result.status !== "success") throw new Error(result.message || "No fue posible cargar el cuadro");
+                    if(offersMode) setPicked(prev=>prev.filter(p=>result.choices.some(c=>c.fingerprint===p.fingerprint)));
                     setDashboard(result);
                     setSelectedMonth(result.month);
                 } catch (loadError) {
@@ -910,6 +954,30 @@ const { useState, useEffect, useRef, useMemo } = React;
             };
 
             useEffect(() => { loadDashboard(""); }, []);
+            useEffect(()=>{
+                if(!offersMode || !selectedMonth || offerBusy || offerDecision) return;
+                const timer=setInterval(()=>{if(document.visibilityState==="visible") loadDashboard(selectedMonth);},60000);
+                return ()=>clearInterval(timer);
+            },[offersMode,selectedMonth,offerBusy,offerDecision]);
+            const offerCommand=async(data)=>{
+                if(offerBusy) return;
+                setOfferBusy(true);
+                try {
+                    const result=await offerAction(data);
+                    if(data.action==="previewOffer"){
+                        setOfferDecision({offer:dashboard.offers.find(o=>o.id===data.offerId),expectedState:result.changes[0].expectedState,authorization:data.roomFreeAuthorization});
+                    } else {
+                        setOfferDecision(null);setPicked([]);
+                        await loadDashboard(selectedMonth);
+                    }
+                }catch(error){
+                    const conflict=error.result?.details?.conflicts?.[0];
+                    if(data.action==="previewOffer" && conflict?.eligible) {
+                        setOfferDecision({offer:dashboard.offers.find(o=>o.id===data.offerId),conflict});
+                    }else setToast({message:error.message,type:"error"});
+                }finally{setOfferBusy(false);}
+            };
+            const selectRoom=choice=>setPicked(prev=>prev.some(p=>p.fingerprint===choice.fingerprint)?prev.filter(p=>p.fingerprint!==choice.fingerprint):[...prev,choice]);
 
             const visibleDays = useMemo(() => {
                 if (!dashboard) return [];
@@ -978,7 +1046,7 @@ const { useState, useEffect, useRef, useMemo } = React;
                         <div className="flex items-center min-w-0" style={{ minWidth: "180px" }}>
                             <span className="text-keralty-green mr-2 shrink-0"><IconLayout /></span>
                             <div className="min-w-0">
-                                <h2 className="text-lg font-semibold text-white truncate">Cuadro de Turnos</h2>
+                                <h2 className="text-lg font-semibold text-white truncate">{offersMode?"OFERTAR SALAS":"Cuadro de Turnos"}</h2>
                                 {dashboard && <p className="text-xs text-blue-100 truncate">{dashboard.monthName} {dashboard.month.slice(0, 4)} · revisión {dashboard.revision}</p>}
                             </div>
                         </div>
@@ -1057,7 +1125,9 @@ const { useState, useEffect, useRef, useMemo } = React;
                                                         const value = row.values[day.day - 1] || "";
                                                         const manual = (row.manualDays || []).includes(day.day);
                                                         const red = isNightAvailability(value, row);
-                                                        return <td key={day.date} rowSpan={merged ? 2 : 1} title={manual ? "Cambio realizado desde TurnoSync" : ""} className={`border-b border-r border-black text-center text-[9px] font-bold relative ${red ? "text-red-600" : "text-slate-800"} ${manual ? "ring-1 ring-inset ring-amber-500" : ""}`} style={{ background: cellBackground(day, row), height: "22px", minWidth: "28px" }}>{value}{manual && <span className="absolute right-0 top-0 w-1 h-1 rounded-full bg-amber-500" />}</td>;
+                                                        const choice=offersMode && dashboard.choices.find(c=>c.row===row.rowNumber && c.date===day.date);
+                                                        const selected=choice && picked.some(p=>p.fingerprint===choice.fingerprint);
+                                                        return <td key={day.date} rowSpan={merged ? 2 : 1} title={manual ? "Cambio realizado desde TurnoSync" : ""} className={`border-b border-r border-black text-center text-[9px] font-bold relative ${red ? "text-red-600" : "text-slate-800"} ${manual ? "ring-1 ring-inset ring-amber-500" : ""}`} style={{ background: cellBackground(day, row), height: "22px", minWidth: "28px" }}>{choice?<button type="button" aria-pressed={!!selected} aria-label={choice.date+" "+choice.journey+" sala "+value} className={selected?"w-full bg-keralty-blue text-white":"w-full underline"} onClick={()=>selectRoom(choice)}>{value}</button>:value}{manual && <span className="absolute right-0 top-0 w-1 h-1 rounded-full bg-amber-500" />}</td>;
                                                     })}
                                                 </tr>
                                             )))}
@@ -1069,10 +1139,29 @@ const { useState, useEffect, useRef, useMemo } = React;
                         )}
                     </div>
                 </section>
-                <section className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden" aria-label="Organización diaria">
+                {offersMode ? dashboard && <section className="bg-white rounded-xl p-4 space-y-4">
+                    <label className="block"><input type="checkbox" disabled={offerBusy} checked={dashboard.consent} onChange={e=>offerCommand({action:"setThirdPartyConsent",allowed:e.target.checked})}/> Autorizo recibir en mi WhatsApp avisos de cambios registrados en mi nombre o de mis ofertas aceptadas.</label>
+                    {picked.length>0 && <div><p>Salas seleccionadas</p><ul>{picked.map(p=><li key={p.fingerprint}>{p.date} · {p.journey} · Sala {p.room} · {p.site}</li>)}</ul>
+                    <button className="px-4 py-2 bg-keralty-blue text-white rounded" disabled={offerBusy} onClick={()=>offerCommand({action:"publishOffers",selections:picked})}>{picked.length===1?"OFERTAR SALA":"OFERTAR SALAS"}</button></div>}
+                    {[true,false].map(mine=><section key={String(mine)}><h3 className="font-bold text-keralty-blue">{mine?"MIS SALAS OFERTADAS":"SALAS OFERTADAS POR EL EQUIPO"}</h3>
+                        {(dashboard.offers || []).filter(o=>mine?o.mine:["Pendiente","Aceptada","En aceptación"].includes(o.state)).map((o,i,all)=><div key={o.id}>
+                            {(!i||all[i-1].owner!==o.owner)&&<h4 className="font-bold mt-2">{o.owner}</h4>}
+                            <article className={o.state==="Aceptada"?"rounded p-2 bg-slate-100":"p-2 border-b"}>{o.date} · {o.journey} · Sala {o.room} · {o.site}<br/>
+                            {o.state}{o.acceptor?" · "+o.acceptor:""}{mine?" · Publicada "+new Date(o.created).toLocaleDateString("es-CO",{timeZone:"America/Bogota"}):""}
+                            {o.canResume && !mine && <button disabled={offerBusy} className="block text-keralty-blue underline" onClick={()=>offerCommand({action:'acceptOffer',offerId:o.id,confirmed:true})}>REANUDAR ACEPTACIÓN</button>}
+                            {o.state==="Pendiente" && (mine || !o.mine) && <button disabled={offerBusy} className="block text-keralty-blue underline" onClick={()=>offerCommand({action:mine?"cancelOffer":"previewOffer",offerId:o.id})}>{mine?"CANCELAR OFERTA":"ACEPTAR OFERTA"}</button>}</article></div>)}
+                        {!(dashboard.offers || []).some(o=>mine?o.mine:["Pendiente","Aceptada","En aceptación"].includes(o.state))&&<p>Sin ofertas vigentes.</p>}</section>)}
+                    {offerDecision && <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"><div className="bg-white p-5 rounded-lg max-w-sm">
+                        <h3 className="font-bold">Aceptar oferta</h3>
+                        <p>{offerDecision.offer.owner} ofrece Sala {offerDecision.offer.room} · {offerDecision.offer.site} · {offerDecision.offer.date} · {offerDecision.offer.journey}.</p>
+                        <p>{dashboard.me} asumirá el turno. TurnoSync registrará el cambio y actualizará el cuadro.</p>
+                        {offerDecision.conflict && <p role="alert">La aceptación deja libre {offerDecision.conflict.assignments.map(formatCollisionAssignment).join(", ")}. Verifica la cobertura en el programa quirúrgico.</p>}
+                        <button disabled={offerBusy} className="block my-3 font-bold text-keralty-blue" onClick={()=>{const d=offerDecision,c=d.conflict;offerCommand(c?{action:"previewOffer",offerId:d.offer.id,expectedState:c.expectedState,roomFreeAuthorization:{confirmed:true,token:c.authorizationToken}}:{action:"acceptOffer",offerId:d.offer.id,expectedState:d.expectedState,roomFreeAuthorization:d.authorization,confirmed:true});}}>{offerDecision.conflict?"VERIFIQUÉ QUE LA SALA QUEDÓ LIBRE":"CONFIRMAR Y ACEPTAR"}</button>
+                        <button disabled={offerBusy} onClick={()=>setOfferDecision(null)}>CANCELAR</button></div></div>}
+                </section> : <section className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden" aria-label="Organización diaria">
                     <div className="px-4 sm:px-6 py-4 border-b border-slate-200"><h2 className="text-lg font-semibold text-keralty-blue">Organización para mañana</h2><p className="text-xs text-slate-500 mt-1">Prepara la organización diaria y revisa el protocolo de validación.</p></div>
                     <div className="p-4 sm:p-6"><TomorrowOrganization setToast={setToast} /></div>
-                </section>
+                </section>}
                 </div>
             );
         };
@@ -2004,7 +2093,51 @@ const { useState, useEffect, useRef, useMemo } = React;
             );
         };
 
+        const SwapForm = ({setToast}) => {
+            const [date,setDate]=useState(""),[options,setOptions]=useState([]),[first,setFirst]=useState(""),[second,setSecond]=useState("");
+            const [preview,setPreview]=useState(null),[operationId,setOperationId]=useState(""),[busy,setBusy]=useState(false);
+            const requestNo=useRef(0);
+            const left=options.find(o=>o.key===first),right=options.find(o=>o.key===second);
+            const describe=o=>o.journey+(o.kind==="room"?" · Sala "+o.code+" · "+(/^[A-E]$/.test(o.code)?"Puente Aranda":"Clínica Colombia"):"");
+            const load=async value=>{
+                const seq=++requestNo.current;setDate(value);setPreview(null);setFirst("");setSecond("");setOptions([]);
+                if(!value)return;
+                setBusy(true);
+                try{
+                    const r=await backendPost({action:"swapChoices",date:value});
+                    if(seq!==requestNo.current)return;
+                    if(r.status!=="success")throw Error(r.message);setOptions(r.options);
+                }catch(e){if(seq===requestNo.current)setToast({message:e.message,type:"error"});}
+                finally{if(seq===requestNo.current)setBusy(false);}
+            };
+            const compatible=o=>left && left.personId!==o.personId && o.slots.join()===left.slots.join() &&
+                !(left.kind===o.kind && left.code===o.code) && [["room","availability"],["night","nightAvailability"],["extended"]].some(types=>types.includes(o.kind)&&types.includes(left.kind));
+            const run=async confirm=>{
+                if(busy || !left || !right)return;
+                setBusy(true);
+                const id=confirm?operationId:crypto.randomUUID();
+                try {
+                    const r=await backendPost({action:confirm?"submitSwap":"previewSwap",date,first,second,operationId:id,confirmed:confirm,expectedState:confirm?preview.expectedState:""});
+                    if(r.status!=="success")throw Error(r.message || "No se confirmó el intercambio.");
+                    if(confirm){setPreview(null);setToast({message:"Intercambio guardado correctamente.",type:"success"});await load(date);}
+                    else{setOperationId(id);setPreview(r.changes[0]);}
+                }catch(e){setToast({message:e.message,type:"error"});}finally{setBusy(false);}
+            };
+            return <section className="space-y-3" aria-label="Intercambio de turnos">
+                <label className="block">Fecha <input className="block px-2 py-2 border rounded" type="date" value={date} onChange={e=>load(e.target.value)} disabled={busy}/></label>
+                <label className="block">Médico y turno inicial <select className="block w-full border p-2 rounded" disabled={busy||!options.length} value={first} onChange={e=>{setFirst(e.target.value);setSecond("");setPreview(null);}}>
+                    <option value="">Selecciona la asignación</option>{options.map(o=><option key={o.key} value={o.key}>{o.doctor} · {describe(o)}</option>)}</select></label>
+                <label className="block">Médico y turno para intercambiar <select className="block w-full border p-2 rounded" value={second} disabled={busy||!left} onChange={e=>{setSecond(e.target.value);setPreview(null);}}>
+                    <option value="">Selecciona una asignación compatible</option>{options.filter(compatible).map(o=><option key={o.key} value={o.key}>{o.doctor} · {describe(o)}</option>)}</select></label>
+                {preview && left && right && <div aria-live="polite" className="p-3 border rounded bg-white"><p>{date}</p>
+                    <h3 className="font-bold">ANTES DEL INTERCAMBIO</h3><p>{left.doctor} · {describe(left)}</p><p>{right.doctor} · {describe(right)}</p>
+                    <h3 className="font-bold mt-2">DESPUÉS DEL INTERCAMBIO</h3><p>{left.doctor} · {describe(right)}</p><p>{right.doctor} · {describe(left)}</p></div>}
+                <button type="button" disabled={busy||!right} className="rounded bg-keralty-blue px-3 py-2 text-white disabled:opacity-50" onClick={()=>run(!!preview)}>{busy?"Validando…":preview?"CONFIRMAR INTERCAMBIO":"VER INTERCAMBIO"}</button>
+            </section>;
+        };
+
         const App = () => {
+            const [swapMode,setSwapMode]=useState(false);
             // Play the welcome animation once per page load, independently of API latency.
             const [showSplash, setShowSplash] = useState(true);
             const [fadeSplash, setFadeSplash] = useState(false);
@@ -2223,16 +2356,11 @@ const { useState, useEffect, useRef, useMemo } = React;
                 try {
                     const payload = parseJwt(response.credential);
                     if (payload && payload.email) {
-                        const params = new URLSearchParams({
-                            action: 'googleAuth',
-                            email: payload.email,
-                            name: payload.name,
-                            photoUrl: payload.picture || ""
-                        });
-                        const result = await backendGet(params);
+                        const result = await backendPost({action:'googleAuth',credential:response.credential});
 
                         if (result.status === 'success') {
-                            setUser(result.user);
+                            sessionToken = result.session;
+                        setUser(result.user);
                         } else if (result.status === 'pending' || (result.message && result.message.includes('pendiente'))) {
                             setIsPendingApproval(true);
                             if (window.google) window.google.accounts.id.disableAutoSelect();
@@ -2259,9 +2387,10 @@ const { useState, useEffect, useRef, useMemo } = React;
                         email: formData.email,
                         password: formData.password
                     });
-                    const result = await backendGet(params);
+                    const result = await backendPost(Object.fromEntries(params));
 
                     if (result.status === 'success') {
+                        sessionToken = result.session;
                         setUser(result.user);
                     } else if (result.status === 'pending' || (result.message && result.message.includes('pendiente'))) {
                         setIsPendingApproval(true);
@@ -2359,6 +2488,9 @@ const { useState, useEffect, useRef, useMemo } = React;
             const completeLogout = () => {
                 setShowLogoutWarning(false);
                 setHasUnsavedMultipleChanges(false);
+                void backendPost({action:"logout"}).catch(()=>{});
+                sessionToken = "";
+                setSwapMode(false);
                 setUser(null);
                 setGoogleSignInState("idle");
                 doctorsLoadedRef.current = false;
@@ -2682,9 +2814,11 @@ const { useState, useEffect, useRef, useMemo } = React;
                         <section className="individual-changes-view bg-white rounded-2xl shadow-sm border border-slate-200 overflow-visible">
                             <div className="bg-keralty-blue px-6 py-4 flex items-center justify-between rounded-t-xl">
                                 <div className="flex items-center"><span className="text-keralty-green mr-2"><IconFileText /></span><h2 className="text-lg font-semibold text-white">Nuevas Solicitudes</h2></div>
-                                <button type="button" onClick={() => setActiveView('home')} className="text-sm text-white/90 hover:text-white font-medium">Volver</button>
+                                <button type="button" onClick={() => { setSwapMode(false); setActiveView('home'); }} className="text-sm text-white/90 hover:text-white font-medium">Volver</button>
                             </div>
                             <div className="p-6 bg-slate-50 rounded-b-xl">
+                                <label className="block font-bold mb-2"><input type="checkbox" checked={swapMode} onChange={e=>setSwapMode(e.target.checked)}/> ¿Este turno es un intercambio?</label>
+                                {swapMode ? <><p className="text-sm mb-3">Intercambia tu sala o turno con otro médico que tenga una asignación compatible en la misma fecha.</p><SwapForm setToast={setToast}/></> : <>
                                 {shifts.map((shift, idx) => <ShiftEntry key={shift.id} shift={shift} index={idx} updateShift={updateShift} removeShift={removeShift} doctorsList={doctorsList} isLoadingDoctors={isLoadingDoctors} errors={shiftFieldErrors[shift.id] || {}} validationCycle={individualValidationCycle}/>)}
                                 <div className="mt-4 flex flex-col sm:flex-row justify-between items-start sm:items-center space-y-4 sm:space-y-0">
                                     <button onClick={addShift} className="flex items-center text-keralty-blue font-medium px-4 py-2 border border-dashed border-keralty-blue hover:bg-blue-50 rounded-lg justify-center transition-colors"><span className="mr-1"><IconPlus /></span> Agregar otro</button>
@@ -2695,14 +2829,15 @@ const { useState, useEffect, useRef, useMemo } = React;
                                         </button>
                                     </div>
                                 </div>
+                                </>}
                             </div>
                         </section>
 
 
                 </MotionView>
-            ) : activeView === 'schedule' ? (
+            ) : (activeView === 'schedule' || activeView === 'offers') ? (
                 <MotionView key="schedule" enabled={motionEnabled} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.24 }}>
-                    <ScheduleDashboard onBack={() => setActiveView('home')} setToast={setToast} />
+                    <ScheduleDashboard key={activeView} offersMode={activeView==="offers"} onBack={() => setActiveView('home')} setToast={setToast} />
                 </MotionView>
             ) : (
                 <MotionView key="multiple" enabled={motionEnabled} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.24 }}>
